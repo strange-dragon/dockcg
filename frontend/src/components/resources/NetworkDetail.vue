@@ -16,7 +16,7 @@
                 <button class="btn btn-normal" :disabled="busy" @click="load">
                     <font-awesome-icon icon="arrows-rotate" :spin="busy" /> {{ $t("refresh") }}
                 </button>
-                <button class="btn btn-danger" :disabled="network.used || network.builtIn || !!network.stack || busy" :title="deleteTitle" @click="$refs.confirm.show()">
+                <button class="btn btn-danger" :disabled="network.used || network.builtIn || busy" :title="deleteTitle" @click="$refs.confirm.show()">
                     <font-awesome-icon icon="trash" /> {{ $t("delete") }}
                 </button>
             </div>
@@ -219,9 +219,6 @@ export default {
             }
             if (this.network.builtIn) {
                 return this.$t("builtInNetworkMsg");
-            }
-            if (this.network.stack) {
-                return this.$t("composeNetworkProtected");
             }
             return this.network.used ? this.$t("networkAttachedMsg") : this.$t("delete");
         },

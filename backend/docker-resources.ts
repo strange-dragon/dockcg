@@ -688,9 +688,6 @@ export async function removeNetwork(id : string, stacksDir : string) : Promise<v
     if (target.used) {
         throw new Error("This network is still used by a container. Remove the stack first.");
     }
-    if (target.stack) {
-        throw new Error("This network belongs to a Compose project. Remove its declaration before deleting the network.");
-    }
     if ((await getComposeResourceClaims(stacksDir)).networks.has(target.name)) {
         throw new Error("This network is declared in a managed Compose file.");
     }
