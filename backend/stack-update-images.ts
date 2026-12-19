@@ -3,14 +3,18 @@ import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import yaml from "yaml";
 import { dockerExec } from "./docker-cli";
+import { log } from "./log";
 import { acceptedComposeFileNames } from "../common/util-common";
 
 const imageID = /^sha256:[a-f0-9]{64}$/;
 const containerID = /^[a-f0-9]{64}$/;
-const label = (name : string) => "{{index .Config.Labels \"com.docker.compose." + name + "\"}}";
-const fields = [ "{{.Id}}", "{{.Image}}", label("project"), label("service"), label("container-number"),
-    label("oneoff"), "{{.State.Status}}", "{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}",
-    "{{json (index .Config.Labels \"com.docker.compose.project.working_dir\")}}" ].join(" ");
+// Project only the values we use: never transfer Config.Env, health-check log
+// output or other private inspect fields. Docker's raw-template fallback uses
+// missingkey=error; index does not throw for an absent optional Health member.
+const label = (name : string) => "{{json (index .Config.Labels \"com.docker.compose." + name + "\")}}";
+const fields = "[" + [ "{{json .Id}}", "{{json .Image}}", label("project"), label("service"), label("container-number"),
+    label("oneoff"), "{{json .State.Status}}", "{{$h := index .State \"Health\"}}{{if eq $h nil}}null{{else}}{\"status\":{{json (index $h \"Status\")}}}{{end}}",
+    label("project.working_dir") ].join(",") + "]";
 const imageFields = "{{.Id}} {{json .RepoTags}} {{json .RepoDigests}}";
 
 type Slot = { container : string, image : string };
@@ -27,10 +31,16 @@ export const emptyCleanupReport = () : CleanupReport => ({
     recoveryTags: [],
 });
 
+// Never log raw Docker or YAML parser errors: they can contain service config.
+class CleanupCheckError extends Error {}
+export const cleanupCheckReason = (e : unknown) => e instanceof CleanupCheckError ? e.message : "invalid-or-unavailable-data";
+
 async function output(args : string[], cwd? : string) {
     const r = await dockerExec(args, undefined, cwd);
     if (r.exitCode !== 0) {
-        throw new Error("Docker check unavailable");
+        const step = args[0] === "compose" ? "compose-ps" : args[0] === "container" ? "container-inspect" :
+            args[0] === "ps" ? "container-use" : args[1] === "tag" ? "private-image-tag" : "image-inspect";
+        throw new CleanupCheckError(step + "-unavailable");
     }
     return r.stdout.trim();
 }
@@ -41,34 +51,38 @@ async function snapshot(composePS : string[], cwd : string) : Promise<Snapshot> 
     const raw = await output(composePS, cwd);
     const ids = raw ? raw.split(/\s+/) : [];
     if (!ids.length || !ids.every(id => containerID.test(id)) || new Set(ids).size !== ids.length) {
-        throw new Error("No complete container snapshot");
+        throw new CleanupCheckError("compose-ps-incomplete");
     }
     const rows = (await output([ "container", "inspect", "--format", fields, ...ids ])).split("\n");
     const found = new Set<string>();
     const slots : Snapshot = new Map();
     for (const row of rows) {
-        const parts = /^(\S+) (\S+) (\S+) (\S+) (\S+) (\S+) (\S+) (\S+) (.+)$/.exec(row.trim());
-        if (!parts || JSON.parse(parts[9]) !== path.resolve(cwd)) {
-            throw new Error("Compose working directory does not match this stack");
+        const data : unknown = JSON.parse(row);
+        if (!Array.isArray(data) || data.length !== 9) {
+            throw new CleanupCheckError("container-inspect-shape");
         }
-        const [ , container, image, project, service, number, oneoff, state, health ] = parts;
-        if (!ids.includes(container) || found.has(container) || !imageID.test(image)) {
-            throw new Error("Unexpected container snapshot");
+        const [ container, image, project, service, number, oneoff, state, health, workingDir ] = data;
+        if (workingDir !== path.resolve(cwd)) {
+            throw new CleanupCheckError("compose-directory-mismatch");
+        }
+        if (typeof container !== "string" || typeof image !== "string" || !ids.includes(container) || found.has(container) || !imageID.test(image)) {
+            throw new CleanupCheckError("container-identity-mismatch");
         }
         found.add(container);
-        if (oneoff?.toLowerCase() === "true") {
+        if (typeof oneoff === "string" && oneoff.toLowerCase() === "true") {
             continue;
         }
         const key = [ project, service, number ].join("/");
-        if (oneoff?.toLowerCase() !== "false" || !/^[\w.-]+$/.test(project) || !/^[\w.-]+$/.test(service) ||
-            !/^[1-9]\d*$/.test(number) || slots.has(key) || state !== "running" || ![ "healthy", "none" ].includes(health)) {
-            throw new Error("Ambiguous or not ready");
+        if (typeof oneoff !== "string" || oneoff.toLowerCase() !== "false" || typeof project !== "string" || typeof service !== "string" ||
+            typeof number !== "string" || !/^[\w.-]+$/.test(project) || !/^[\w.-]+$/.test(service) ||
+            !/^[1-9]\d*$/.test(number) || slots.has(key) || state !== "running" || (health !== null && (typeof health !== "object" || health?.status !== "healthy"))) {
+            throw new CleanupCheckError("slot-unready-or-ambiguous");
         }
         slots.set(key, { container,
             image });
     }
     if (found.size !== ids.length || !slots.size) {
-        throw new Error("Incomplete container snapshot");
+        throw new CleanupCheckError("container-set-incomplete");
     }
     return slots;
 }
@@ -79,20 +93,20 @@ async function imageClaims(ids : string[]) : Promise<Map<string, Claims>> {
     for (const row of raw.split("\n")) {
         const match = /^(sha256:[a-f0-9]{64}) (null|\[[^\]]*\]) (null|\[[^\]]*\])$/.exec(row.trim());
         if (!match || !ids.includes(match[1]) || result.has(match[1])) {
-            throw new Error("Incomplete image snapshot");
+            throw new CleanupCheckError("image-set-incomplete");
         }
         const tags = JSON.parse(match[2]) ?? [];
         const digests = JSON.parse(match[3]) ?? [];
         if (![ ...tags, ...digests ].every(ref => typeof ref === "string") ||
             !digests.every((ref : string) => imageID.test(ref.split("@")[1] || ""))) {
-            throw new Error("Unrecognized image references");
+            throw new CleanupCheckError("image-reference-invalid");
         }
         result.set(match[1], { tags,
             digests,
             hashes: [ match[1], ...digests.map((ref : string) => ref.split("@")[1]) ] });
     }
     if (result.size !== ids.length) {
-        throw new Error("Incomplete image snapshot");
+        throw new CleanupCheckError("image-set-incomplete");
     }
     return result;
 }
@@ -110,7 +124,7 @@ async function managedPins(root : string) {
     const pins = new Set<string>();
     for (const entry of await readdir(root, { withFileTypes: true })) {
         if (entry.isSymbolicLink()) {
-            throw new Error("Unverified stack link");
+            throw new CleanupCheckError("unverified-stack-link");
         }
         if (!entry.isDirectory()) {
             continue;
@@ -120,15 +134,15 @@ async function managedPins(root : string) {
             /^(docker-)?compose\.override\.ya?ml$/.test(f.name));
         for (const file of configs) {
             if (!file.isFile()) {
-                throw new Error("Unverified Compose file");
+                throw new CleanupCheckError("unverified-compose-file");
             }
             const doc = yaml.parse(await readFile(path.join(root, entry.name, file.name), "utf8"));
             if (!doc?.services || doc.include) {
-                throw new Error("Unverified Compose sources");
+                throw new CleanupCheckError("unverified-compose-source");
             }
             for (const s of Object.values(doc.services) as { extends? : unknown, image? : unknown }[]) {
                 if (!s || s.extends || (s.image !== undefined && (typeof s.image !== "string" || s.image.includes("$")))) {
-                    throw new Error("Unresolved Compose image");
+                    throw new CleanupCheckError("unresolved-compose-image");
                 }
                 if (typeof s.image === "string") {
                     const ref = s.image.trim().split("@").pop() || "";
@@ -147,7 +161,7 @@ async function managedPins(root : string) {
 export async function cleanupStackImages(before : Capture, args : string[], cwd : string, stacksDir : string, report : CleanupReport) {
     const after = await snapshot(args, cwd);
     if (before.slots.size !== after.size || [ ...before.slots.keys() ].some(k => !after.has(k))) {
-        throw new Error("Stack membership changed");
+        throw new CleanupCheckError("stack-membership-changed");
     }
     const replaced = new Set<string>();
     for (const [ key, old ] of before.slots) {
@@ -159,7 +173,12 @@ export async function cleanupStackImages(before : Capture, args : string[], cwd 
     if (!replaced.size) {
         return;
     }
-    const pins = await managedPins(stacksDir);
+    let pins : Set<string>;
+    try {
+        pins = await managedPins(stacksDir);
+    } catch (e) {
+        throw new CleanupCheckError("managed-pins/" + cleanupCheckReason(e));
+    }
     for (const id of replaced) {
         try {
             const was = before.images.get(id)!;
@@ -210,7 +229,8 @@ export async function cleanupStackImages(before : Capture, args : string[], cwd 
             } else {
                 report.kept++;
             }
-        } catch {
+        } catch (e) {
+            log.warn("update", "Skipped image cleanup: candidate/" + cleanupCheckReason(e));
             report.incomplete = true;
             report.kept++;
         }

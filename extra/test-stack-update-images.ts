@@ -56,7 +56,7 @@ async function update(mode : string, arg : unknown = request) {
         data };
 }
 
-for (const mode of [ "ok", "replicas", "no-digest" ]) {
+for (const mode of [ "ok", "replicas", "no-digest", "no-health" ]) {
     const { res, data } = await update(mode);
     assert(res.ok && !res.cleanup?.incomplete);
     assert.deepEqual(data.deleted, [ old ]);
@@ -64,7 +64,7 @@ for (const mode of [ "ok", "replicas", "no-digest" ]) {
     assert.equal(res.cleanup?.removed, 1);
 }
 for (const mode of [ "tagged", "unchanged", "already-dangling", "shared-stopped", "shared-running", "stopped", "pull-fail", "up-fail",
-    "unhealthy", "partial", "two-repos", "foreign-directory", "project-changed", "missing", "pinned", "idpin", "dynamic" ]) {
+    "unhealthy", "invalid-health", "partial", "two-repos", "foreign-directory", "project-changed", "missing", "pinned", "idpin", "dynamic" ]) {
     const { res, data } = await update(mode);
     assert.equal(res.ok, !(mode === "pull-fail" || mode === "up-fail"), mode);
     assert(!data.calls.some((a : string[]) => a[0] === "image" && a[1] === "tag"), mode);

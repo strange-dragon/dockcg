@@ -35,7 +35,9 @@ if (a[0] === "inspect" && a.length === 2) {
         const project = after && mode === "project-changed" ? "different" : "custom-project";
         const active = mode === "stopped" || (after && mode === "partial" && db) ? "exited" : "running";
         const health = after && mode === "unhealthy" && !db ? "unhealthy" : "healthy";
-        return [i, im, project, service, (i === id("4") || i === id("5")) ? "2" : "1", "False", active, health, JSON.stringify(mode === "foreign-directory" ? s.cwd + "-elsewhere" : s.cwd)].join(" ");
+        if (mode === "no-health" && !a[3].includes('index .State "Health"')) rc = 92;
+        const reported = mode === "no-health" ? null : {status:mode === "invalid-health" ? null : health};
+        return JSON.stringify([i, im, project, service, (i === id("4") || i === id("5")) ? "2" : "1", "False", active, reported, mode === "foreign-directory" ? s.cwd + "-elsewhere" : s.cwd]);
     }).join("\n");
     if (mode === "missing" && after) v = "";
 } else if (cmd === "image inspect" && a[3] === "{{.Id}}" && a[4] === s.handle) {

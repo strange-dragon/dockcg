@@ -19,7 +19,7 @@ import { InteractiveTerminal, Terminal } from "./terminal";
 import childProcessAsync from "promisify-child-process";
 import { Settings } from "./settings";
 import { getSelfContainer } from "./image-updates";
-import { captureStackImages, cleanupStackImages, type Capture, type CleanupReport } from "./stack-update-images";
+import { captureStackImages, cleanupCheckReason, cleanupStackImages, type Capture, type CleanupReport } from "./stack-update-images";
 
 export class Stack {
 
@@ -485,6 +485,7 @@ export class Stack {
                 // unknown identity must not authorize image disposal.
                 const self = await getSelfContainer();
                 if (!self && (fs.existsSync("/.dockerenv") || fs.existsSync("/run/.containerenv"))) {
+                    log.warn("update", "Skipped image cleanup: before/self-identity-unavailable");
                     cleanup.incomplete = true;
                 } else {
                     const snapshot = await captureStackImages(composePS, this.path);
@@ -496,7 +497,8 @@ export class Stack {
                         before = snapshot;
                     }
                 }
-            } catch {
+            } catch (e) {
+                log.warn("update", "Skipped image cleanup: before/" + cleanupCheckReason(e));
                 cleanup.incomplete = true;
             }
         }
@@ -524,7 +526,8 @@ export class Stack {
         if (before && cleanup) {
             try {
                 await cleanupStackImages(before, composePS, this.path, this.server.stacksDir, cleanup);
-            } catch {
+            } catch (e) {
+                log.warn("update", "Skipped image cleanup: after/" + cleanupCheckReason(e));
                 cleanup.incomplete = true;
             }
             if (cleanup.recoveryTags.length) {

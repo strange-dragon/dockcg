@@ -431,7 +431,8 @@ volumes:
         assert("opt-in cleanup succeeds", res.ok === true && !res.cleanup?.incomplete, JSON.stringify(res));
         assert("recreated service runs new image", await runningImage() === current);
         const present = (await sh("docker", [ "image", "ls", "--all", "--quiet", "--no-trunc" ])).trim().split("\n");
-        assert("exact old fixture removed and current kept", !present.includes(previous) && present.includes(current));
+        assert("exact old fixture image is absent", !present.includes(previous), previous);
+        assert("current fixture image is still present", present.includes(current), current);
         assert("UI reports exactly one removed image", res.cleanup?.removed === 1, JSON.stringify(res.cleanup));
     } finally {
         await sh("docker", [ "compose", "down", "--volumes" ], verifyDir).catch(() => undefined);
