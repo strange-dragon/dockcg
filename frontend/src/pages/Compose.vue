@@ -61,6 +61,20 @@
                 </button>
             </div>
 
+            <div v-if="!isEditMode && active && stack.supportsUpdateImageCleanup" class="form-check mb-3">
+                <input id="cleanup-replaced" v-model="cleanupOnUpdate" :disabled="processing" type="checkbox" class="form-check-input">
+                <label class="form-check-label" for="cleanup-replaced">{{ $t("cleanupReplacedImages") }}</label>
+                <div class="form-text">{{ $t("cleanupReplacedHint") }}</div>
+            </div>
+            <div v-if="cleanupReport" class="small mb-3" role="status">
+                {{ $t("cleanupReplacedResult", { n: cleanupReport.removed, k: cleanupReport.kept }) }}
+                <span v-if="cleanupReport.skippedSelf">{{ $t("cleanupReplacedSelf") }}</span>
+                <span v-else-if="cleanupReport.incomplete">{{ $t("cleanupReplacedIncomplete") }}</span>
+                <div v-if="cleanupReport.recoveryTags.length">
+                    {{ $t("cleanupReplacedHolds") }} <code>{{ cleanupReport.recoveryTags.join(", ") }}</code>
+                </div>
+            </div>
+
             <!-- URLs -->
             <div v-if="urls.length > 0" class="mb-3">
                 <a v-for="(urlItem, index) in urls" :key="index" target="_blank" :href="urlItem.url">
@@ -329,6 +343,8 @@ export default {
             envsubstJSONConfig: {},
             yamlError: "",
             processing: true,
+            cleanupOnUpdate: false,
+            cleanupReport: null,
             showProgressTerminal: false,
             progressTerminalRows: PROGRESS_TERMINAL_ROWS,
             combinedTerminalRows: COMBINED_TERMINAL_ROWS,
@@ -468,8 +484,9 @@ export default {
             deep: true,
         },
 
-        $route(to, from) {
-
+        $route() {
+            this.cleanupOnUpdate = false;
+            this.cleanupReport = null;
         }
     },
     mounted() {
@@ -698,8 +715,19 @@ export default {
         updateStack() {
             this.processing = true;
 
-            this.$root.emitAgent(this.endpoint, "updateStack", this.stack.name, (res) => {
+            const request = this.active && this.stack.supportsUpdateImageCleanup && this.cleanupOnUpdate
+                ? { name: this.stack.name,
+                    cleanupReplacedImages: true }
+                : this.stack.name;
+            this.cleanupOnUpdate = false;
+            this.cleanupReport = null;
+            const route = this.$route.fullPath;
+            this.$root.emitAgent(this.endpoint, "updateStack", request, (res) => {
+                if (route !== this.$route.fullPath) {
+                    return;
+                }
                 this.processing = false;
+                this.cleanupReport = res.cleanup || null;
                 this.$root.toastRes(res);
             });
         },

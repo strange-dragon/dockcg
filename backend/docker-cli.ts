@@ -31,10 +31,11 @@ function toText(value : string | Buffer | null | undefined) : string {
  * @param args docker arguments, e.g. [ "image", "ls" ]
  * @param input optional stdin content (used by `docker login --password-stdin`)
  */
-export async function dockerExec(args : string[], input? : string) : Promise<DockerExecResult> {
+export async function dockerExec(args : string[], input? : string, cwd? : string) : Promise<DockerExecResult> {
     try {
         const child = childProcessAsync.spawn("docker", args, {
             encoding: "utf-8",
+            cwd,
             maxBuffer: MAX_BUFFER,
         });
 

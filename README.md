@@ -133,6 +133,8 @@ The last row of the sidebar stack list is an "N image updates available" button,
 - If Dockcg was started with `docker run` and has no compose labels, the image is only pulled and the page asks you to restart it manually.
 - An image this host never pulled shows "Cannot check": there is no `RepoDigests` to compare. Add the registry below or log in first so the check can authenticate.
 
+On a running stack’s detail page, select **Clean up old images replaced by this update** before clicking **Update**. The option is off by default and resets each time; leave it off to retain local rollback copies. Only images replaced by this successful, ready update are considered. Tagged images, images referenced by any container (including stopped containers), and known Compose digest pins are protected; uncertain checks leave the image in place. This does not sweep existing images or affect bulk or self-updates. Review previous leftovers individually in Resources → Images.
+
 ### Upgrade and backup
 
 ```bash

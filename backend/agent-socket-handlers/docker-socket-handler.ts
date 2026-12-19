@@ -1,3 +1,4 @@
+import { emptyCleanupReport } from "../stack-update-images";
 import { AgentSocketHandler } from "../agent-socket-handler";
 import { DockcgServer } from "../dockcg-server";
 import { callbackError, callbackResult, checkLogin, DockcgSocket, ValidationError } from "../util-server";
@@ -177,19 +178,26 @@ export class DockerSocketHandler extends AgentSocketHandler {
         });
 
         // updateStack
-        agentSocket.on("updateStack", async (stackName : unknown, callback) => {
+        agentSocket.on("updateStack", async (request : unknown, callback) => {
             try {
                 checkLogin(socket);
 
+                const options = request && typeof request === "object" ? request as Record<string, unknown> : null;
+                const stackName = options ? options.name : request;
+                if (options && (options.cleanupReplacedImages !== true || typeof stackName !== "string" || !/^[a-z0-9_-]+$/.test(stackName))) {
+                    throw new ValidationError("Invalid update option");
+                }
                 if (typeof(stackName) !== "string") {
                     throw new ValidationError("Stack name must be a string");
                 }
 
                 const stack = await Stack.getStack(server, stackName);
-                await stack.update(socket);
+                const cleanup = options ? emptyCleanupReport() : undefined;
+                await stack.update(socket, cleanup);
                 callbackResult({
                     ok: true,
                     msg: "Updated",
+                    cleanup,
                     msgi18n: true,
                 }, callback);
                 server.sendStackList();

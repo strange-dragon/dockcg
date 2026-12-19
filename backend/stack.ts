@@ -18,6 +18,8 @@ import {
 import { InteractiveTerminal, Terminal } from "./terminal";
 import childProcessAsync from "promisify-child-process";
 import { Settings } from "./settings";
+import { getSelfContainer } from "./image-updates";
+import { captureStackImages, cleanupStackImages, type Capture, type CleanupReport } from "./stack-update-images";
 
 export class Stack {
 
@@ -74,6 +76,7 @@ export class Stack {
             composeYAML: this.composeYAML,
             composeENV: this.composeENV,
             primaryHostname,
+            supportsUpdateImageCleanup: this.isManagedByDockcg,
         };
     }
 
@@ -457,7 +460,47 @@ export class Stack {
         return exitCode;
     }
 
-    async update(socket: DockcgSocket) {
+    private static readonly updating = new Set<string>();
+
+    async update(socket: DockcgSocket, cleanup? : CleanupReport) {
+        const key = path.resolve(this.path);
+        if (Stack.updating.has(key)) {
+            throw new Error("Another update is in progress");
+        }
+        Stack.updating.add(key);
+        try {
+            return await this.updateOnce(socket, cleanup);
+        } finally {
+            Stack.updating.delete(key);
+        }
+    }
+
+    private async updateOnce(socket : DockcgSocket, cleanup? : CleanupReport) {
+        let before : Capture | undefined;
+        const composePS = cleanup ? this.getComposeOptions("ps", "--all", "--quiet", "--no-trunc") : [];
+        if (cleanup && this.isManagedByDockcg) {
+            try {
+                // Same identity lookup as the dedicated self-update route. A
+                // native server has no Docker identity; in a container, an
+                // unknown identity must not authorize image disposal.
+                const self = await getSelfContainer();
+                if (!self && (fs.existsSync("/.dockerenv") || fs.existsSync("/run/.containerenv"))) {
+                    cleanup.incomplete = true;
+                } else {
+                    const snapshot = await captureStackImages(composePS, this.path);
+                    const ownProject = self?.labels["com.docker.compose.project"];
+                    const ownDir = self?.labels["com.docker.compose.project.working_dir"];
+                    if (ownDir === path.resolve(this.path) || (ownProject && [ ...snapshot.slots.keys() ].some(k => k.startsWith(ownProject + "/")))) {
+                        cleanup.skippedSelf = true;
+                    } else {
+                        before = snapshot;
+                    }
+                }
+            } catch {
+                cleanup.incomplete = true;
+            }
+        }
+
         const terminalName = getComposeTerminalName(socket.endpoint, this.name);
         let exitCode = await Terminal.exec(this.server, socket, terminalName, "docker", this.getComposeOptions("pull"), this.path);
         if (exitCode !== 0) {
@@ -468,12 +511,25 @@ export class Stack {
         await this.updateStatus();
         log.debug("update", "Status: " + this.status);
         if (this.status !== RUNNING) {
+            if (cleanup) {
+                cleanup.incomplete = true;
+            }
             return exitCode;
         }
 
         exitCode = await Terminal.exec(this.server, socket, terminalName, "docker", this.getComposeOptions("up", "-d", "--remove-orphans"), this.path);
         if (exitCode !== 0) {
             throw new Error("Failed to restart, please check the terminal output for more information.");
+        }
+        if (before && cleanup) {
+            try {
+                await cleanupStackImages(before, composePS, this.path, this.server.stacksDir, cleanup);
+            } catch {
+                cleanup.incomplete = true;
+            }
+            if (cleanup.recoveryTags.length) {
+                log.warn("update", "Cleanup could not release its temporary tag(s): " + cleanup.recoveryTags.join(", "));
+            }
         }
         return exitCode;
     }

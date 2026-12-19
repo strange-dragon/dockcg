@@ -54,3 +54,6 @@ assert.deepEqual(parsed.services.legacy.ports, [ "8080:80/tcp" ]);
 assert.equal(parsed.volumes.volume_1.name, "app_data");
 assert(draft.warnings.length > 0);
 process.stdout.write("resource safety and conversion draft OK\n");
+
+// Exercise the separate authenticated stack update path against a disposable Docker CLI.
+await import("./test-stack-update-images");

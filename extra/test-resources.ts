@@ -63,6 +63,7 @@ interface ResourceResponse {
     registry? : RegistryJson;
     removed? : string[];
     reclaimedText? : string;
+    cleanup? : { removed : number, incomplete : boolean };
     summary? : Record<string, number>;
 }
 
@@ -369,6 +370,41 @@ volumes:
 
         const missingRes = await agent("reloginRegistry", savedRegistry.id);
         assert("relogin for a deleted registry is rejected", missingRes.ok === false, missingRes.msg);
+    }
+
+    // Use only the existing disposable registry and the suite’s Caddy base.
+    // Change its remote tag while the original remains tagged locally, so the
+    // authenticated Update event itself performs the pull/recreate/disposal.
+    section("named stack update cleans just its replaced image");
+    const verifyName = "dockcg-update-e2e-" + process.pid;
+    const verifyDir = path.join(stacksDir, verifyName);
+    const tempBuild = fs.mkdtempSync(path.join(tmpRoot, "build-"));
+    const ref = `127.0.0.1:${REGISTRY_PORT}/${verifyName}:current`;
+    fs.mkdirSync(verifyDir);
+    fs.writeFileSync(path.join(verifyDir, "compose.yaml"), `services:\n  probe:\n    image: ${ref}\n    entrypoint: ["sleep", "300"]\n`);
+    const createVersion = async (label : string) => {
+        fs.writeFileSync(path.join(tempBuild, "Dockerfile"), `FROM caddy:2-alpine\nLABEL dockcg.e2e="${verifyName}-${label}"\n`);
+        await sh("docker", [ "build", "--network", "none", "-t", ref, tempBuild ]);
+        await sh("docker", [ "push", ref ]);
+        return (await sh("docker", [ "image", "inspect", "--format", "{{.Id}}", ref ])).trim();
+    };
+    try {
+        const previous = await createVersion("before");
+        await sh("docker", [ "compose", "up", "-d" ], verifyDir);
+        const current = await createVersion("after");
+        await sh("docker", [ "image", "tag", previous, ref ]);
+        const res = await agent("updateStack", { name: verifyName,
+            cleanupReplacedImages: true });
+        assert("opt-in cleanup succeeds", res.ok === true && !res.cleanup?.incomplete, JSON.stringify(res));
+        const id = (await sh("docker", [ "compose", "ps", "--quiet", "probe" ], verifyDir)).trim();
+        assert("recreated service runs new image", current !== previous &&
+            (await sh("docker", [ "container", "inspect", "--format", "{{.Image}}", id ])).trim() === current);
+        const present = (await sh("docker", [ "image", "ls", "--all", "--quiet", "--no-trunc" ])).trim().split("\n");
+        assert("exact old fixture removed and current kept", !present.includes(previous) && present.includes(current));
+        assert("UI reports exactly one removed image", res.cleanup?.removed === 1, JSON.stringify(res.cleanup));
+    } finally {
+        await sh("docker", [ "compose", "down", "--volumes" ], verifyDir).catch(() => undefined);
+        await sh("docker", [ "image", "rm", "--no-prune", ref ]).catch(() => undefined);
     }
 
     // ---------------------------------------------------------------- teardown
