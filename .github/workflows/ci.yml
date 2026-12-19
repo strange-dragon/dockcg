@@ -14,6 +14,11 @@ on:
       - '**.md'
       - 'docs/**'
   workflow_dispatch:
+    inputs:
+      publish_nightly:
+        description: Publish nightly and edge after verification
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -72,6 +77,11 @@ jobs:
             fi
             echo "ok: $evt"
           done
+
+      - name: Run isolated Compose resource regressions
+        run: |
+          node --import tsx extra/test-compose-network.ts
+          node --import tsx extra/test-resource-safety.ts
 
       # 真实的端到端验证：部署一个 caddy compose 堆栈，再走前端同一套
       # socket.io 协议调用 Resources 的 agent 事件，断言资源归属和清理安全性
@@ -167,3 +177,66 @@ jobs:
           path: dockcg-smoke.log
           if-no-files-found: ignore
           retention-days: 3
+
+  release-nightly:
+    needs: verify
+    if: >-
+      ${{ github.repository == 'strange-dragon/dockcg' &&
+          github.ref == 'refs/heads/master' &&
+          (github.event_name == 'push' ||
+           (github.event_name == 'workflow_dispatch' && inputs.publish_nightly)) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: write
+
+    env:
+      IMAGE_NAME: ghcr.io/${{ github.repository_owner }}/dockcg
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # The package was created with a PAT, so GITHUB_TOKEN has no write access to
+      # it yet (Actions permission on a package is not inherited). Two ways out:
+      #   a) keep GHCR_TOKEN (works today, expires eventually), or
+      #   b) package settings -> Manage Actions access -> add this repo as Write,
+      #      then drop the secret and github.token takes over.
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GHCR_TOKEN || github.token }}
+
+      # frontend-dist is built inside the Dockerfile (build_frontend stage),
+      # so there is no Node setup / npm ci step here anymore.
+      - name: Build and push image to GHCR
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./docker/Dockerfile
+          target: nightly
+          platforms: linux/amd64,linux/arm64,linux/arm/v7
+          push: true
+          # `latest` is reserved for tagged releases (release.yml)
+          tags: |
+            ${{ env.IMAGE_NAME }}:nightly
+            ${{ env.IMAGE_NAME }}:edge
+            ${{ env.IMAGE_NAME }}:${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=nightly
+          cache-from: type=gha,scope=dockcg-nightly
+          cache-to: type=gha,mode=max,scope=dockcg-nightly

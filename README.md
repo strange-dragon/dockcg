@@ -45,7 +45,7 @@ Everything else — stack management, the editor, the terminal, agent setup, sta
 - Linux: Ubuntu, Debian/Raspbian Bullseye+, CentOS, Fedora, Arch. Windows is not supported
 - `amd64`, `arm64` or `armv7`
 
-> Images live on GitHub Container Registry: `ghcr.io/strange-dragon/dockcg` — `latest` (tagged releases), `nightly` and `edge` (every push to master), plus version tags.
+> Images live on GitHub Container Registry: `ghcr.io/strange-dragon/dockcg` — `latest` (tagged releases), `nightly` and `edge` (after CI verifies a code push to `master`, or a manual CI run on `master` with **Publish nightly and edge after verification** enabled), plus version tags.
 >
 > If `docker pull` answers `denied` or `unauthorized`, the **package** is still private. Git repository visibility and package visibility are two separate switches: open the package settings on GitHub and set visibility to **Public**. After that no `docker login` is needed, for anyone.
 
