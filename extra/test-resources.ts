@@ -13,6 +13,7 @@
  * Requires: docker + compose plugin, and a built frontend-dist (npm run build:frontend).
  */
 import { execFile } from "node:child_process";
+import { strict as ensure } from "node:assert";
 import { promisify } from "node:util";
 import fs from "node:fs";
 import os from "node:os";
@@ -167,7 +168,7 @@ volumes:
     ok("caddy stack is serving traffic", `port ${CADDY_PORT}`);
 
     await sh("docker", [ "run", "-d", "--rm", "--name", REGISTRY_CONTAINER,
-        "-p", `${REGISTRY_PORT}:5000`, "registry:2" ]);
+        "-p", `127.0.0.1:${REGISTRY_PORT}:5000`, "registry:2" ]);
     await waitFor("local registry", 120000, async () => {
         const res = await fetch(`http://127.0.0.1:${REGISTRY_PORT}/v2/`);
         return res.status === 200;
@@ -379,32 +380,62 @@ volumes:
     const verifyName = "dockcg-update-e2e-" + process.pid;
     const verifyDir = path.join(stacksDir, verifyName);
     const tempBuild = fs.mkdtempSync(path.join(tmpRoot, "build-"));
-    const ref = `127.0.0.1:${REGISTRY_PORT}/${verifyName}:current`;
+    const repo = `127.0.0.1:${REGISTRY_PORT}/${verifyName}`;
+    const ref = repo + ":current";
+    const next = repo + ":next";
+    const manifestURL = `http://127.0.0.1:${REGISTRY_PORT}/v2/${verifyName}/manifests/`;
+    const accept = [ "application/vnd.oci.image.manifest.v1+json", "application/vnd.oci.image.index.v1+json",
+        "application/vnd.docker.distribution.manifest.v2+json", "application/vnd.docker.distribution.manifest.list.v2+json" ].join(", ");
     fs.mkdirSync(verifyDir);
     fs.writeFileSync(path.join(verifyDir, "compose.yaml"), `services:\n  probe:\n    image: ${ref}\n    entrypoint: ["sleep", "300"]\n`);
-    const createVersion = async (label : string) => {
+    const inspectID = async (tag : string) => (await sh("docker", [ "image", "inspect", "--format", "{{.Id}}", tag ])).trim();
+    const runningImage = async () => {
+        const id = (await sh("docker", [ "compose", "ps", "--quiet", "probe" ], verifyDir)).trim();
+        return (await sh("docker", [ "container", "inspect", "--format", "{{.Image}}", id ])).trim();
+    };
+    const buildAndPush = async (tag : string, label : string) => {
         fs.writeFileSync(path.join(tempBuild, "Dockerfile"), `FROM caddy:2-alpine\nLABEL dockcg.e2e="${verifyName}-${label}"\n`);
-        await sh("docker", [ "build", "--network", "none", "-t", ref, tempBuild ]);
-        await sh("docker", [ "push", ref ]);
-        return (await sh("docker", [ "image", "inspect", "--format", "{{.Id}}", ref ])).trim();
+        await sh("docker", [ "build", "--provenance=false", "--network", "none", "-t", tag, tempBuild ]);
+        await sh("docker", [ "push", tag ]);
     };
     try {
-        const previous = await createVersion("before");
-        await sh("docker", [ "compose", "up", "-d" ], verifyDir);
-        const current = await createVersion("after");
-        await sh("docker", [ "image", "tag", previous, ref ]);
+        await buildAndPush(ref, "before");
+        await sh("docker", [ "compose", "up", "--pull", "always", "-d" ], verifyDir);
+        const previous = await runningImage();
+        await buildAndPush(next, "after");
+        const current = await inspectID(next);
+        // Move only the remote mutable tag (Registry v2). The old local tag
+        // must keep pointing at the running image until the actual UI update.
+        const source = await fetch(manifestURL + "next", { headers: { accept } });
+        ensure.equal(source.status, 200);
+        const type = source.headers.get("content-type");
+        const digest = source.headers.get("docker-content-digest");
+        ensure.ok(type && accept.split(", ").includes(type));
+        ensure.match(digest || "", /^sha256:[a-f0-9]{64}$/);
+        const put = await fetch(manifestURL + "current", {
+            method: "PUT",
+            headers: { "content-type": type },
+            body: await source.arrayBuffer(),
+        });
+        ensure.equal(put.status, 201);
+        const remote = await fetch(manifestURL + "current", { method: "HEAD",
+            headers: { accept } });
+        ensure.equal(remote.status, 200);
+        ensure.equal(remote.headers.get("docker-content-digest"), digest);
+        ensure.notEqual(previous, current);
+        ensure.equal(await inspectID(ref), previous, "local current must still be the running old image");
+        ensure.deepEqual(JSON.parse(await sh("docker", [ "image", "inspect", "--format", "{{json .RepoTags}}", previous ])), [ ref ]);
+        ok("new registry manifest published while only local current still names the old running image");
         const res = await agent("updateStack", { name: verifyName,
             cleanupReplacedImages: true });
         assert("opt-in cleanup succeeds", res.ok === true && !res.cleanup?.incomplete, JSON.stringify(res));
-        const id = (await sh("docker", [ "compose", "ps", "--quiet", "probe" ], verifyDir)).trim();
-        assert("recreated service runs new image", current !== previous &&
-            (await sh("docker", [ "container", "inspect", "--format", "{{.Image}}", id ])).trim() === current);
+        assert("recreated service runs new image", await runningImage() === current);
         const present = (await sh("docker", [ "image", "ls", "--all", "--quiet", "--no-trunc" ])).trim().split("\n");
         assert("exact old fixture removed and current kept", !present.includes(previous) && present.includes(current));
         assert("UI reports exactly one removed image", res.cleanup?.removed === 1, JSON.stringify(res.cleanup));
     } finally {
         await sh("docker", [ "compose", "down", "--volumes" ], verifyDir).catch(() => undefined);
-        await sh("docker", [ "image", "rm", "--no-prune", ref ]).catch(() => undefined);
+        await sh("docker", [ "image", "rm", "--no-prune", ref, next ]).catch(() => undefined);
     }
 
     // ---------------------------------------------------------------- teardown
