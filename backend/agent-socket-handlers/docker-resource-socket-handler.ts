@@ -1,3 +1,4 @@
+import { Settings } from "../settings";
 import { updateSelf } from "../self-update";
 import { AgentSocketHandler } from "../agent-socket-handler";
 import { DockcgServer } from "../dockcg-server";
@@ -463,6 +464,7 @@ export class DockerResourceSocketHandler extends AgentSocketHandler {
                 checkLogin(socket);
                 const entries = await checkImageUpdates(server.stacksDir, server.jwtSecret);
                 callbackResult({
+                    notify: await Settings.get("checkUpdate") !== false,
                     ok: true,
                     entries,
                 }, callback);
@@ -523,8 +525,10 @@ export class DockerResourceSocketHandler extends AgentSocketHandler {
 
                 const stackList = await Stack.getStackList(server);
                 const updated : string[] = [];
+                const failed : string[] = [];
                 const skipped : Array<{ image : string, reason : string }> = [];
-                // Recreate the server last, after the other updates finish.
+                // Compose pulls all services in a project. Run it only once per stack.
+                const results = new Map<string, boolean>();
                 for (const image of new Set(wanted)) {
                     if (image === self?.image) {
                         continue;
@@ -540,22 +544,25 @@ export class DockerResourceSocketHandler extends AgentSocketHandler {
 
                     for (const stackName of stacks) {
                         const stack = stackList.get(stackName);
-                        if (!stack) {
+                        if (!stack || self?.labels["com.docker.compose.project.working_dir"] === path.resolve(stack.path)) {
                             skipped.push({
                                 image,
-                                reason: "stackNotFound",
+                                reason: stack ? "selfProject" : "stackNotFound",
                             });
                             continue;
                         }
-
-                        if (self?.labels["com.docker.compose.project.working_dir"] === path.resolve(stack.path)) {
-                            skipped.push({
-                                image,
-                                reason: "selfProject",
-                            });
-                            continue;
+                        if (!results.has(stackName)) {
+                            try {
+                                await stack.update(socket);
+                                results.set(stackName, true);
+                            } catch (e) {
+                                results.set(stackName, false);
+                                failed.push(stackName);
+                                log.warn("update", `Failed to update ${stackName}: ${e}`);
+                            }
                         }
-                        await stack.update(socket);
+                    }
+                    if (stacks.every(name => results.get(name))) {
                         updated.push(image);
                     }
                 }
@@ -575,6 +582,7 @@ export class DockerResourceSocketHandler extends AgentSocketHandler {
                 callbackResult({
                     ok: true,
                     updated,
+                    failed,
                     skipped,
                     selfPending: Boolean(selfTarget),
                     selfTarget,

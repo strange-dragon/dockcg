@@ -440,6 +440,8 @@
     "dockcgCurrent": "已在运行当前标签的最新镜像。",
     "dockcgUpdateTimeout": "未能确认 Dockcg 已切换到新镜像，请检查容器状态。",
     "imageSelfNeedsRestart": "镜像已拉取，请手动重建 Dockcg 容器以应用更新。",
+    "dockcgUpdatesReady": "Dockcg 有新版本，共 {n} 个镜像可更新。点击侧栏底部按钮全部更新。",
+    "imageUpdatesFailed": "以下项目更新失败：{names}",
     "imageUpdatesFound": "{n} 个镜像可更新",
     "stackUpdateTag": "可升级"
 }

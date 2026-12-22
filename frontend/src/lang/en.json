@@ -440,6 +440,8 @@
     "dockcgCurrent": "The configured image is already running.",
     "dockcgUpdateTimeout": "Could not confirm the new Dockcg image. Check the service status.",
     "imageSelfNeedsRestart": "Dockcg image pulled. Recreate the container to apply it.",
+    "dockcgUpdatesReady": "Dockcg has an update. Use the sidebar button to update all {n} images.",
+    "imageUpdatesFailed": "Update failed for: {names}",
     "imageUpdatesFound": "{n} image updates available",
     "stackUpdateTag": "Update"
 }

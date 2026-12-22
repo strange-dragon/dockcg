@@ -129,7 +129,7 @@
             <!-- Bottom of the stack list: nothing to read, nothing to pick.
                  The button only exists when there is work, and pressing it
                  pulls and recreates straight away. -->
-            <div v-if="view === 'stacks' && updates.outdated > 0" class="panel-foot">
+            <div v-if="updates.outdated > 0" class="panel-foot">
                 <button class="upd-btn" type="button" :disabled="updates.updating || $root.socketIO.selfUpdating" @click="updateAll">
                     <font-awesome-icon icon="arrows-rotate" :spin="updates.updating" class="upd-btn-icon" />
                     <span class="upd-btn-label">
@@ -144,6 +144,9 @@
 <script>
 import { RUNNING } from "../../../common/util-common";
 import Uptime from "./Uptime.vue";
+import { useToast } from "vue-toastification";
+
+const notified = new Map();
 
 const TABS = [
     { key: "stacks",
@@ -214,6 +217,8 @@ export default {
             networks: [],
             openStacks: {},
             /** Result of the background image check: only the count is shown */
+            updateTimer: null,
+            checkId: 0,
             updates: {
                 checking: false,
                 updating: false,
@@ -379,6 +384,10 @@ export default {
 
     watch: {
         endpoint() {
+            this.checkId++;
+            this.updates.checking = false;
+            this.updates.entries = [];
+            this.updates.outdated = 0;
             this.refresh();
             this.checkUpdates(true);
         },
@@ -386,8 +395,16 @@ export default {
             this.refresh();
         },
         "$root.socketIO.connected"(connected) {
-            if (connected) {
+            if (!connected) {
+                this.checkId++;
+                this.updates.checking = false;
+            } else {
                 this.refresh();
+                this.checkUpdates(true);
+            }
+        },
+        "$root.loggedIn"(loggedIn) {
+            if (loggedIn) {
                 this.checkUpdates(true);
             }
         },
@@ -405,21 +422,33 @@ export default {
         this.refresh();
         this.observeHead();
         this.checkUpdates(true);
+        this.updateTimer = setInterval(this.checkVisible, 15 * CHECK_INTERVAL);
+        document.addEventListener("visibilitychange", this.checkVisible);
     },
 
     beforeUnmount() {
+        clearInterval(this.updateTimer);
+        document.removeEventListener("visibilitychange", this.checkVisible);
+        this.checkId++;
         this.headObserver?.disconnect();
         this.headObserver = null;
     },
 
     methods: {
+        checkVisible() {
+            if (!document.hidden) {
+                this.checkUpdates();
+            }
+        },
+
         /**
          * Ask the agent whether any image has a newer digest. This runs by
          * itself whenever a page is opened; the throttle keeps moving around
          * the app from hammering every registry on each click.
          */
         checkUpdates(force = false) {
-            if (this.updates.checking) {
+            if (!this.$root.loggedIn || !this.$root.socketIO.connected || this.$root.socketIO.selfUpdating ||
+                this.updates.checking || this.updates.updating) {
                 return;
             }
             if (!force && Date.now() - this.updates.at < CHECK_INTERVAL) {
@@ -427,23 +456,44 @@ export default {
             }
 
             this.updates.checking = true;
-
-            this.$root.emitAgent(this.endpoint, "checkImageUpdates", (res) => {
-                this.onUpdatesChecked(res);
+            const id = ++this.checkId;
+            const endpoint = this.endpoint;
+            this.$root.getSocket().timeout(120000).emit("agent", endpoint, "checkImageUpdates", (error, res) => {
+                if (id !== this.checkId || endpoint !== this.endpoint) {
+                    return;
+                }
+                this.updates.checking = false;
+                this.updates.at = Date.now();
+                if (!error && res?.ok && Array.isArray(res.entries)) {
+                    this.onUpdatesChecked(res);
+                }
             });
         },
 
-        /**
-         * A failed check is not worth a message: the button simply does not
-         * appear, and the next page change tries again.
-         */
         onUpdatesChecked(res) {
-            this.updates.checking = false;
-            this.updates.at = Date.now();
-
-            const entries = res?.ok ? (res.entries || []) : [];
+            const entries = res.entries;
+            const pending = entries.filter(entry => entry.state === "outdated");
             this.updates.entries = entries;
-            this.updates.outdated = entries.filter((entry) => entry.state === "outdated").length;
+            this.updates.outdated = pending.length;
+
+            // An unavailable registry must not re-arm an already shown notification.
+            const seen = notified.get(this.endpoint) || new Map();
+            notified.set(this.endpoint, seen);
+            for (const entry of entries) {
+                if (entry.state === "current") {
+                    seen.delete(entry.id);
+                }
+            }
+            if (!pending.length || res.notify === false || this.updates.updating || this.$root.socketIO.selfUpdating ||
+                !pending.some(entry => seen.get(entry.id) !== entry.remoteDigest)) {
+                return;
+            }
+            for (const entry of pending) {
+                seen.set(entry.id, entry.remoteDigest);
+            }
+            const key = pending.some(entry => entry.kind === "self") ? "dockcgUpdatesReady" : "imageUpdatesFound";
+            const message = this.$t(key, { n: pending.length });
+            useToast().info(this.endpoint ? `${this.endpoint} · ${message}` : message, { timeout: 8000 });
         },
 
         hasUpdate(stack) {
@@ -466,6 +516,8 @@ export default {
                 return;
             }
 
+            this.checkId++;
+            this.updates.checking = false;
             this.updates.updating = true;
 
             const endpoint = this.endpoint;
@@ -477,6 +529,9 @@ export default {
                     return;
                 }
 
+                if (res.failed?.length) {
+                    this.$root.toastError(this.$t("imageUpdatesFailed", { names: res.failed.join(", ") }));
+                }
                 if (res.selfTarget) {
                     this.$root.watchDockcgUpdate(res.selfTarget, endpoint);
                     return;
@@ -494,7 +549,9 @@ export default {
                 if (needsRestart) {
                     done = `${done} · ${this.$t("imageSelfNeedsRestart")}`;
                 }
-                this.$root.toastSuccess(done);
+                if (!res.failed?.length) {
+                    this.$root.toastSuccess(done);
+                }
 
                 this.refresh();
                 this.checkUpdates(true);
