@@ -130,7 +130,7 @@
                  The button only exists when there is work, and pressing it
                  pulls and recreates straight away. -->
             <div v-if="view === 'stacks' && updates.outdated > 0" class="panel-foot">
-                <button class="upd-btn" type="button" :disabled="updates.updating" @click="updateAll">
+                <button class="upd-btn" type="button" :disabled="updates.updating || $root.socketIO.selfUpdating" @click="updateAll">
                     <font-awesome-icon icon="arrows-rotate" :spin="updates.updating" class="upd-btn-icon" />
                     <span class="upd-btn-label">
                         {{ updates.updating ? $t("pullingImages") : $t("imageUpdatesFound", { n: updates.outdated }) }}
@@ -455,7 +455,7 @@ export default {
          * digest, recreate what uses it, then look again.
          */
         updateAll() {
-            if (this.updates.updating) {
+            if (this.updates.updating || this.$root.socketIO.selfUpdating) {
                 return;
             }
 
@@ -468,7 +468,8 @@ export default {
 
             this.updates.updating = true;
 
-            this.$root.emitAgent(this.endpoint, "updateImages", { images }, (res) => {
+            const endpoint = this.endpoint;
+            this.$root.emitAgent(endpoint, "updateImages", { images }, (res) => {
                 this.updates.updating = false;
 
                 if (!res?.ok) {
@@ -476,6 +477,10 @@ export default {
                     return;
                 }
 
+                if (res.selfTarget) {
+                    this.$root.watchDockcgUpdate(res.selfTarget, endpoint);
+                    return;
+                }
                 const needsRestart = (res.skipped || []).some((item) => item.reason === "selfRestartManually");
                 const skipped = (res.skipped || []).filter((item) => item.reason !== "selfRestartManually");
                 const pulled = res.updated || [];

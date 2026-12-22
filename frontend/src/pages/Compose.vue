@@ -63,7 +63,9 @@
 
             <div v-if="cleanupReport" class="small mb-3" role="status">
                 {{ $t("cleanupReplacedResult", { n: cleanupReport.removed, k: cleanupReport.kept }) }}
-                <span v-if="cleanupReport.skippedSelf">{{ $t("cleanupReplacedSelf") }}</span>
+                <span v-if="cleanupReport.manualRestart">{{ $t("imageSelfNeedsRestart") }}</span>
+                <span v-else-if="cleanupReport.selfTarget">{{ $t("cleanupReplacedSelf") }}</span>
+                <span v-else-if="cleanupReport.skippedSelf">{{ $t("dockcgCurrent") }}</span>
                 <span v-else-if="cleanupReport.incomplete">{{ $t("cleanupReplacedIncomplete") }}</span>
                 <div v-if="cleanupReport.recoveryTags.length">
                     {{ $t("cleanupReplacedHolds") }} <code>{{ cleanupReport.recoveryTags.join(", ") }}</code>
@@ -721,6 +723,10 @@ export default {
                 }
                 this.processing = false;
                 this.cleanupReport = res.cleanup || null;
+                if (res.cleanup?.selfTarget) {
+                    this.$root.watchDockcgUpdate(res.cleanup.selfTarget, this.endpoint);
+                    return;
+                }
                 this.$root.toastRes(res);
             });
         },

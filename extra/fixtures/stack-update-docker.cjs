@@ -13,8 +13,28 @@ const digest = "sha256:" + id("d");
 let v = "", rc = 0;
 const cmd = a[0] + " " + a[1];
 const after = s.stage === "up";
+const own = "ghcr.io/strange-dragon/dockcg:edge";
+const updatingSelf = mode === "self-update" || mode === "self-mismatch";
 if (a[0] === "inspect" && a.length === 2) {
-    v = JSON.stringify([{Config:{Image:"ghcr.io/strange-dragon/dockcg:edge",Labels:{"com.docker.compose.project":mode === "named-self" ? "custom-project" : "dockcg"}}}]);
+    const labels = {"com.docker.compose.project":mode === "named-self" ? "custom-project" : "dockcg"};
+    if (updatingSelf) {
+        labels["com.docker.compose.project.working_dir"] = s.cwd;
+        labels["com.docker.compose.project.config_files"] = s.cwd + "/compose.yaml";
+        labels["com.docker.compose.service"] = "dockcg";
+    }
+    v = JSON.stringify([{Id:id("7"),Image:old,Config:{Image:own,Labels:labels}}]);
+} else if (updatingSelf && a[0] === "pull") {
+    s.stage = "pulled";
+} else if (updatingSelf && cmd === "image inspect" && a[4] === own) {
+    v = fresh;
+} else if (updatingSelf && cmd === "container inspect") {
+    v = JSON.stringify([id("7"),old,own,"dockcg","dockcg","running","healthy"]);
+} else if (updatingSelf && a[0] === "run" && a.includes("--rm") && a.includes(fresh)) {
+    v = a.includes("--detach") ? id("8") : mode === "self-mismatch" ? "other:tag" : own;
+} else if (mode === "named-self" && a[0] === "pull") {
+    s.stage = "pulled";
+} else if (mode === "named-self" && cmd === "image inspect" && a[3] === "{{.Id}}") {
+    v = old;
 } else if (cmd === "compose ps") {
     if (process.cwd() !== s.cwd || a.slice(2).join(" ") !== "--all --quiet --no-trunc") rc = 91;
     else v = [after ? id("2") : id("1"), id("3"), ...(mode === "replicas" ? [after ? id("5") : id("4")] : [])].join("\n");

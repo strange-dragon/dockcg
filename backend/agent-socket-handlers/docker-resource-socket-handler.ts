@@ -1,4 +1,4 @@
-import { rememberSelfImage } from "../stack-update-images";
+import { updateSelf } from "../self-update";
 import { AgentSocketHandler } from "../agent-socket-handler";
 import { DockcgServer } from "../dockcg-server";
 import { callbackError, callbackResult, checkLogin, DockcgSocket, ValidationError } from "../util-server";
@@ -31,10 +31,7 @@ import { inspectImage } from "../docker-resource-actions";
 import {
     checkImageUpdates,
     collectStackImages,
-    getSelfComposeTarget,
     getSelfContainer,
-    pullImage,
-    type SelfContainer,
 } from "../image-updates";
 import { log } from "../log";
 import { createContainerComposeDraft } from "../container-compose-draft";
@@ -59,37 +56,6 @@ function requireBoolean(value : unknown, fieldName : string) : boolean {
 
 function composeHash(source : string) : string {
     return createHash("sha256").update(source).digest("hex");
-}
-
-/**
- * Recreate the container Dockcg itself runs in, after its image was pulled.
- *
- * The compose project is read back from the container's own labels, so no path
- * has to be configured. Runs after a short delay: `up -d` replaces this
- * container, which kills the process before it could answer the request.
- */
-function recreateSelfLater(self : SelfContainer) {
-    const target = getSelfComposeTarget(self);
-
-    if (!target) {
-        return;
-    }
-
-    setTimeout(() => {
-        const args = [ "compose", "-p", target.project, "--project-directory", path.dirname(target.files[0]) ];
-        for (const file of target.files) {
-            args.push("-f", file);
-        }
-        args.push("up", "-d", "--remove-orphans");
-
-        dockerExec(args).then((res) => {
-            if (res.exitCode !== 0) {
-                log.warn("image-updates", `Failed to recreate Dockcg: ${res.stderr.trim()}`);
-            }
-        }).catch((e) => {
-            log.warn("image-updates", `Failed to recreate Dockcg: ${e instanceof Error ? e.message : String(e)}`);
-        });
-    }, 2000);
 }
 
 /**
@@ -505,11 +471,37 @@ export class DockerResourceSocketHandler extends AgentSocketHandler {
             }
         });
 
-        // Pulls the selected images and recreates whatever runs them, so the
-        // new layer set is actually in use afterwards. Stack updates go through
-        // `docker compose pull && up -d`, which is the same path the stack page
-        // uses; Dockcg's own container has no stack, so it is pulled directly
-        // and recreated through the compose project recorded in its labels.
+        agentSocket.on("updateDockcg", async (callback) => {
+            try {
+                checkLogin(socket);
+                const self = await getSelfContainer();
+                if (!self) {
+                    throw new ValidationError("Cannot identify the running Dockcg container");
+                }
+                const result = await updateSelf(self, server.config.dataDir);
+                callbackResult({
+                    ok: true,
+                    ...result,
+                }, callback);
+            } catch (e) {
+                callbackError(e, callback);
+            }
+        });
+
+        agentSocket.on("dockcgImageId", async (callback) => {
+            try {
+                checkLogin(socket);
+                const self = await getSelfContainer();
+                callbackResult({
+                    ok: true,
+                    imageId: self?.imageId,
+                    ready: server.selfCleanupDone,
+                }, callback);
+            } catch (e) {
+                callbackError(e, callback);
+            }
+        });
+
         agentSocket.on("updateImages", async (payload : unknown, callback) => {
             try {
                 checkLogin(socket);
@@ -532,25 +524,11 @@ export class DockerResourceSocketHandler extends AgentSocketHandler {
                 const stackList = await Stack.getStackList(server);
                 const updated : string[] = [];
                 const skipped : Array<{ image : string, reason : string }> = [];
-                let selfPending = false;
-
-                for (const image of wanted) {
-                    if (self && image === self.image) {
-                        await pullImage(image);
-                        await rememberSelfImage(server.config.dataDir);
-                        updated.push(image);
-
-                        if (getSelfComposeTarget(self)) {
-                            selfPending = true;
-                        } else {
-                            skipped.push({
-                                image,
-                                reason: "selfRestartManually",
-                            });
-                        }
+                // Recreate the server last, after the other updates finish.
+                for (const image of new Set(wanted)) {
+                    if (image === self?.image) {
                         continue;
                     }
-
                     const stacks = imageToStacks.get(image) || [];
                     if (stacks.length === 0) {
                         skipped.push({
@@ -570,23 +548,37 @@ export class DockerResourceSocketHandler extends AgentSocketHandler {
                             continue;
                         }
 
+                        if (self?.labels["com.docker.compose.project.working_dir"] === path.resolve(stack.path)) {
+                            skipped.push({
+                                image,
+                                reason: "selfProject",
+                            });
+                            continue;
+                        }
                         await stack.update(socket);
                         updated.push(image);
                     }
                 }
 
+                let selfTarget : string | undefined;
+                if (self && wanted.includes(self.image)) {
+                    const result = await updateSelf(self, server.config.dataDir);
+                    selfTarget = result.target;
+                    updated.push(self.image);
+                    if (result.status === "manual") {
+                        skipped.push({
+                            image: self.image,
+                            reason: "selfRestartManually",
+                        });
+                    }
+                }
                 callbackResult({
                     ok: true,
                     updated,
                     skipped,
-                    selfPending,
+                    selfPending: Boolean(selfTarget),
+                    selfTarget,
                 }, callback);
-
-                // Recreating our own container ends this process, so it happens
-                // only once the response is on the wire.
-                if (selfPending && self) {
-                    recreateSelfLater(self);
-                }
             } catch (e) {
                 callbackError(e, callback);
             }

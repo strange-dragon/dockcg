@@ -17,6 +17,7 @@ export default defineComponent({
                 firstConnect: true,
                 connected: false,
                 connectCount: 0,
+                selfUpdating: false,
                 initedSocketIO: false,
                 connectionErrorMsg: `${this.$t("Cannot connect to the socket server.")} ${this.$t("Reconnecting...")}`,
                 showReverseProxyGuide: true,
@@ -116,7 +117,7 @@ export default defineComponent({
 
         // Reload the SPA if the server version is changed.
         "info.version"(to, from) {
-            if (from && from !== to) {
+            if (!this.socketIO.selfUpdating && from && from !== to) {
                 window.location.reload();
             }
         },
@@ -290,7 +291,9 @@ export default defineComponent({
             });
 
             socket.on("refresh", () => {
-                location.reload();
+                if (!this.socketIO.selfUpdating) {
+                    location.reload();
+                }
             });
         },
 

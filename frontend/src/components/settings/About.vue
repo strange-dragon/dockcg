@@ -10,6 +10,11 @@
                 ⚠️ {{ $t("Frontend Version do not match backend version!") }}
             </div>
 
+            <button class="btn btn-primary mt-3" type="button" :disabled="pulling || $root.socketIO.selfUpdating" @click="updateDockcg">
+                {{ $t(pulling || $root.socketIO.selfUpdating ? "dockcgUpdating" : "dockcgUpdate") }}
+            </button>
+            <div v-if="result" class="mt-2 small" role="status">{{ result }}</div>
+
             <div class="my-3 update-link"><a href="https://github.com/strange-dragon/dockcg/releases" target="_blank" rel="noopener">{{ $t("Check Update On GitHub") }}</a></div>
 
             <div class="mt-1">
@@ -39,8 +44,27 @@ export default {
         },
     },
 
-    watch: {
-
+    data() {
+        return {
+            pulling: false,
+            result: "",
+        };
+    },
+    methods: {
+        updateDockcg() {
+            this.pulling = true;
+            this.result = "";
+            this.$root.getSocket().timeout(600000).emit("agent", "", "updateDockcg", (error, res) => {
+                this.pulling = false;
+                if (error || !res?.ok) {
+                    this.result = res?.msg || this.$t("dockcgUpdateTimeout");
+                } else if (res.status === "restarting") {
+                    this.$root.watchDockcgUpdate(res.target);
+                } else {
+                    this.result = this.$t(res.status === "current" ? "dockcgCurrent" : "imageSelfNeedsRestart");
+                }
+            });
+        },
     }
 };
 </script>

@@ -129,8 +129,9 @@ volumes:
 
 - Dockcg 逐个向 registry 请求 manifest，拿 `Docker-Content-Digest` 和本机 `RepoDigests` 比对。多架构镜像比的是 index digest，和 `docker pull` 的判断一致。
 - 列表里同时有 Dockcg 自身和所有 stacks 声明的镜像。同一个镜像被多个 stack 用只算一行，备注里列出 stack 名。
-- 点一下按钮就开始更新：stacks 走 `docker compose pull` + `up -d`，容器会换到新镜像上；Dockcg 自身用 `docker pull` 拉取，再读自身容器的 `com.docker.compose.project` 标签重建，所以页面会短暂断开。更新期间按钮显示「更新中」，结束后重新检查一遍。
-- Dockcg 自身若是 `docker run` 起的、没有 compose 标签，就只拉取，页面会提示手动重启。
+- 在「设置 → 关于」点击「更新 Dockcg」可单独更新当前配置的镜像标签。侧栏批量更新会最后处理 Dockcg。页面自动重连，在目标镜像开始运行并完成清理检查后刷新一次。
+- 默认 Compose 部署无需额外挂载配置目录。临时容器使用新镜像，只读挂载宿主机上的项目目录，通过 Docker 套接字只重建 Dockcg 服务，退出后自动删除。请持久化 /app/data，并将 Compose 文件和 .env 放在项目目录内。
+- 用 docker run 部署或缺少可用 Compose 标签时，只拉取镜像，需手动重建容器。
 - 本机没拉过的镜像显示「无法检查」：没有 `RepoDigests` 可比。私有仓库先在下面添加仓库或登录，检查才能通过认证。
 
 详情页和侧栏批量更新都会在新容器就绪后自动清理本次替换的无标签旧镜像。Dockcg 自更新后会从同一数据目录读取记录，检查自身的旧镜像。仍有标签、被运行中或已停止的容器引用、被其他堆栈按摘要固定，或无法确认可安全删除的镜像会保留。其他历史镜像可在「资源 → 镜像」中查看。

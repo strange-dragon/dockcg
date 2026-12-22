@@ -74,6 +74,15 @@ for (const mode of [ "tagged", "unchanged", "shared-stopped", "shared-running", 
 const own = await update("named-self");
 assert(own.res.ok && own.res.cleanup?.skippedSelf);
 assert(!own.data.calls.some((a : string[]) => a[0] === "image" && (a[1] === "tag" || a[1] === "rm")));
+const scheduled = await update("self-update");
+assert(scheduled.res.ok && scheduled.res.cleanup?.selfTarget === "sha256:" + "b".repeat(64));
+const helper = scheduled.data.calls.filter((args : string[]) => args.includes("--detach"));
+assert.equal(helper.length, 1);
+assert(helper[0].includes("--rm") && !helper[0].includes(old));
+assert.deepEqual(helper[0].slice(-7), [ "up", "-d", "--no-deps", "--no-build", "--pull", "never", "dockcg" ]);
+assert(!scheduled.data.calls.some((args : string[]) => args[0] === "compose" && args[1] === "up"));
+const mismatch = await update("self-mismatch");
+assert(!mismatch.res.ok && !mismatch.data.calls.some((args : string[]) => args.includes("--detach")));
 const legacy = await update("legacy", "app");
 assert(legacy.res.ok && legacy.res.cleanup?.removed === 1);
 assert.deepEqual(legacy.data.deleted, [ old ]);

@@ -19,7 +19,8 @@ import { InteractiveTerminal, Terminal } from "./terminal";
 import childProcessAsync from "promisify-child-process";
 import { Settings } from "./settings";
 import { getSelfContainer } from "./image-updates";
-import { rememberSelfImage, emptyCleanupReport, captureStackImages, cleanupCheckReason, cleanupStackImages, type Capture, type CleanupReport } from "./stack-update-images";
+import { updateSelf } from "./self-update";
+import { emptyCleanupReport, captureStackImages, cleanupCheckReason, cleanupStackImages, type Capture, type CleanupReport } from "./stack-update-images";
 
 export class Stack {
 
@@ -477,21 +478,22 @@ export class Stack {
 
     private async updateOnce(socket : DockcgSocket, cleanup : CleanupReport) {
         let before : Capture | undefined;
+        const self = await getSelfContainer();
+        const ownDir = self?.labels["com.docker.compose.project.working_dir"];
+        cleanup.skippedSelf = ownDir === path.resolve(this.path);
         const composePS = this.getComposeOptions("ps", "--all", "--quiet", "--no-trunc");
-        if (this.isManagedByDockcg) {
+        if (!cleanup.skippedSelf && this.isManagedByDockcg) {
             try {
                 // Same identity lookup as the dedicated self-update route. A
                 // native server has no Docker identity; in a container, an
                 // unknown identity must not authorize image disposal.
-                const self = await getSelfContainer();
                 if (!self && (fs.existsSync("/.dockerenv") || fs.existsSync("/run/.containerenv"))) {
                     log.warn("update", "Skipped image cleanup: before/self-identity-unavailable");
                     cleanup.incomplete = true;
                 } else {
                     const snapshot = await captureStackImages(composePS, this.path);
                     const ownProject = self?.labels["com.docker.compose.project"];
-                    const ownDir = self?.labels["com.docker.compose.project.working_dir"];
-                    if (ownDir === path.resolve(this.path) || (ownProject && [ ...snapshot.slots.keys() ].some(k => k.startsWith(ownProject + "/")))) {
+                    if (ownProject && [ ...snapshot.slots.keys() ].some(k => k.startsWith(ownProject + "/"))) {
                         cleanup.skippedSelf = true;
                     } else {
                         before = snapshot;
@@ -503,6 +505,12 @@ export class Stack {
             }
         }
 
+        if (self && cleanup.skippedSelf) {
+            const result = await updateSelf(self, this.server.config.dataDir);
+            cleanup.selfTarget = result.target;
+            cleanup.manualRestart = result.status === "manual";
+            return 0;
+        }
         const terminalName = getComposeTerminalName(socket.endpoint, this.name);
         let exitCode = await Terminal.exec(this.server, socket, terminalName, "docker", this.getComposeOptions("pull"), this.path);
         if (exitCode !== 0) {
@@ -517,9 +525,6 @@ export class Stack {
             return exitCode;
         }
 
-        if (cleanup.skippedSelf) {
-            await rememberSelfImage(this.server.config.dataDir);
-        }
         exitCode = await Terminal.exec(this.server, socket, terminalName, "docker", this.getComposeOptions("up", "-d", "--remove-orphans"), this.path);
         if (exitCode !== 0) {
             throw new Error("Failed to restart, please check the terminal output for more information.");

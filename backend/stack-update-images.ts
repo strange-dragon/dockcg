@@ -23,7 +23,7 @@ type Slot = { container : string, image : string };
 type Snapshot = Map<string, Slot>;
 type Claims = { tags : string[], digests : string[], hashes : string[] };
 export type Capture = { slots : Snapshot, images : Map<string, Claims> };
-export type CleanupReport = { removed : number, kept : number, incomplete : boolean, skippedSelf : boolean, recoveryTags : string[] };
+export type CleanupReport = { removed : number, kept : number, incomplete : boolean, skippedSelf : boolean, selfTarget? : string, manualRestart? : boolean, recoveryTags : string[] };
 
 export const emptyCleanupReport = () : CleanupReport => ({
     removed: 0,
@@ -164,12 +164,12 @@ async function managedPins(root : string) {
 }
 
 // Compose up -d may return before the first successful health check.
-async function waitForHealth<T>(inspect : () => Promise<T>) : Promise<T> {
+async function waitForHealth<T>(inspect : () => Promise<T>, retries = 30) : Promise<T> {
     for (let attempt = 0; ; attempt++) {
         try {
             return await inspect();
         } catch (e) {
-            if (attempt >= 30 || cleanupCheckReason(e) !== "health-starting") {
+            if (attempt >= retries || cleanupCheckReason(e) !== "health-starting") {
                 throw e;
             }
             await delay(2000);
@@ -300,6 +300,7 @@ export async function rememberSelfImage(dataDir : string) {
             mode: 0o600,
         });
         await rename(temp, file);
+        return true;
     } catch (e) {
         log.warn("update", "Skipped self-image capture: " + cleanupCheckReason(e));
     }
@@ -318,7 +319,7 @@ export async function finishSelfCleanup(dataDir : string, stacksDir : string) {
     }
     try {
         const { old, claims, target } = JSON.parse(await readFile(claimed, "utf8"));
-        const current = await waitForHealth(selfImage);
+        const current = await waitForHealth(selfImage, 270);
         if (typeof old.image !== "string" || !imageID.test(old.image) || old.image === current.image ||
             target !== current.image || old.container === current.container || old.ref !== current.ref || old.project !== current.project || old.service !== current.service) {
             return;

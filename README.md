@@ -129,8 +129,9 @@ The last row of the sidebar stack list is an "N image updates available" button,
 
 - The check asks each registry for the manifest and compares `Docker-Content-Digest` with the local `RepoDigests`. Multi-arch images compare index digests, which is what `docker pull` looks at too.
 - The list covers Dockcg itself plus every image a stack declares. One image used by three stacks is a single row, with the stack names in the note.
-- One press starts it: `docker compose pull` + `up -d` for stacks, so containers actually move to the new image. Dockcg itself is pulled and then recreated through the `com.docker.compose.project` label on its own container, which is why the page disconnects briefly. The button reads "Updating" meanwhile and the check runs again afterwards.
-- If Dockcg was started with `docker run` and has no compose labels, the image is only pulled and the page asks you to restart it manually.
+- Use Settings → About → Update Dockcg to pull the configured tag independently. Bulk updates process Dockcg last. The page reconnects and reloads once the target image is running and its cleanup check finishes.
+- With the default Compose deployment, a disposable container runs the new image, mounts the host project directory read-only and uses the Docker socket to recreate only Dockcg. Persist /app/data and keep Compose files and .env within the project directory.
+- Without usable Compose labels (including docker run), the image is pulled and the container must be recreated manually.
 - An image this host never pulled shows "Cannot check": there is no `RepoDigests` to compare. Add the registry below or log in first so the check can authenticate.
 
 Stack and bulk updates automatically remove replaced, untagged images once the replacement containers are ready. Dockcg checks its own previous image after restarting with the same data directory. Tagged images, container references (including stopped containers), and known Compose digest pins are protected. Uncertain checks leave images in place. Review older leftovers in Resources → Images.

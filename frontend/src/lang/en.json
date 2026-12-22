@@ -435,7 +435,11 @@
     "pullingImages": "Updating",
     "imageUpdateDone": "Update finished",
     "imageUpdateSkipped": "skipped",
-    "imageSelfNeedsRestart": "Dockcg image pulled, restart the container to apply",
+    "dockcgUpdate": "Update Dockcg",
+    "dockcgUpdating": "Updating Dockcg…",
+    "dockcgCurrent": "The configured image is already running.",
+    "dockcgUpdateTimeout": "Could not confirm the new Dockcg image. Check the service status.",
+    "imageSelfNeedsRestart": "Dockcg image pulled. Recreate the container to apply it.",
     "imageUpdatesFound": "{n} image updates available",
     "stackUpdateTag": "Update"
 }

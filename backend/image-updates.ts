@@ -247,14 +247,14 @@ export async function getRemoteDigest(image : string, jwtSecret : string) : Prom
 }
 
 /** Digest this host already holds for the image, or "" when it was never pulled. */
-export async function getLocalDigest(image : string) : Promise<string> {
+export async function getLocalDigest(image : string, localRef = image) : Promise<string> {
     const parsed = parseImage(image);
 
     if (!parsed) {
         return "";
     }
 
-    const res = await dockerExec([ "image", "inspect", image, "--format", "{{json .RepoDigests}}" ]);
+    const res = await dockerExec([ "image", "inspect", localRef, "--format", "{{json .RepoDigests}}" ]);
     if (res.exitCode !== 0) {
         return "";
     }
@@ -266,6 +266,9 @@ export async function getLocalDigest(image : string) : Promise<string> {
         return "";
     }
 
+    if (!Array.isArray(digests)) {
+        return "";
+    }
     const expected = `${parsed.host}/${parsed.repository}`;
     const match = digests.find((entry) => {
         const at = entry.indexOf("@");
@@ -281,6 +284,8 @@ export async function getLocalDigest(image : string) : Promise<string> {
 }
 
 export interface SelfContainer {
+    containerId : string;
+    imageId : string;
     image : string;
     labels : Record<string, string>;
 }
@@ -299,17 +304,21 @@ export async function getSelfContainer() : Promise<SelfContainer | null> {
 
     try {
         const data = JSON.parse(res.stdout) as Array<{
+            Id : string;
+            Image : string;
             Config? : { Image? : string, Labels? : Record<string, string> },
         }>;
         const info = data[0];
         const image = info?.Config?.Image || "";
 
-        if (!image) {
+        if (!image || !/^[a-f0-9]{64}$/.test(info.Id) || !/^sha256:[a-f0-9]{64}$/.test(info.Image)) {
             return null;
         }
 
         return {
             image,
+            containerId: info.Id,
+            imageId: info.Image,
             labels: info?.Config?.Labels || {},
         };
     } catch (e) {
@@ -318,23 +327,20 @@ export async function getSelfContainer() : Promise<SelfContainer | null> {
 }
 
 /** Compose invocation that recreates the container Dockcg itself runs in. */
-export function getSelfComposeTarget(self : SelfContainer | null) : { project : string, files : string[] } | null {
-    const project = self?.labels["com.docker.compose.project"] || "";
-    const rawFiles = self?.labels["com.docker.compose.project.config_files"] || "";
-
-    if (!project || !rawFiles) {
+export function getSelfComposeTarget(self : SelfContainer) {
+    const project = self.labels["com.docker.compose.project"] || "";
+    const service = self.labels["com.docker.compose.service"] || "";
+    const directory = self.labels["com.docker.compose.project.working_dir"] || "";
+    const files = (self.labels["com.docker.compose.project.config_files"] || "").split(",").map(file => file.trim());
+    if (!/^[a-z0-9][a-z0-9_-]*$/.test(project) || !/^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(service) ||
+        !path.isAbsolute(directory) || directory === "/" || path.resolve(directory) !== directory || /[,\r\n"]/.test(directory) ||
+        files.some(file => !path.resolve(file).startsWith(directory + "/") || !path.isAbsolute(file))) {
         return null;
     }
-
-    const files = rawFiles.split(",").map((file) => file.trim()).filter(Boolean);
-
-    // The files live on the host; only usable if the same path exists in here.
-    if (files.length === 0 || !files.every((file) => fs.existsSync(file))) {
-        return null;
-    }
-
     return {
         project,
+        service,
+        directory,
         files,
     };
 }
@@ -440,6 +446,9 @@ export async function checkImageUpdates(stacksDir : string, jwtSecret : string) 
 
     for (const group of collectStackImages(stacksDir)) {
         const image = group.images[0];
+        if (image === self?.image) {
+            continue;
+        }
         targets.push({
             kind: "stack",
             name: group.stacks.join(", "),
@@ -462,7 +471,7 @@ export async function checkImageUpdates(stacksDir : string, jwtSecret : string) 
         };
 
         try {
-            entry.currentDigest = await getLocalDigest(target.image);
+            entry.currentDigest = await getLocalDigest(target.image, target.kind === "self" ? self?.imageId : target.image);
         } catch (e) {
             entry.currentDigest = "";
         }

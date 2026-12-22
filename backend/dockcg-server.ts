@@ -81,6 +81,8 @@ export class DockcgServer {
      */
     needSetup = false;
 
+    selfCleanupDone = false;
+
     jwtSecret : string = "";
 
     stacksDir : string = "";
@@ -405,7 +407,9 @@ export class DockcgServer {
 
         // Listen
         this.httpServer.listen(this.config.port, this.config.hostname, () => {
-            void finishSelfCleanup(this.config.dataDir, this.stacksDir);
+            void finishSelfCleanup(this.config.dataDir, this.stacksDir).finally(() => {
+                this.selfCleanupDone = true;
+            });
             if (this.config.hostname) {
                 log.info( "server", `Listening on ${this.config.hostname}:${this.config.port}`);
             } else {

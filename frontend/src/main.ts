@@ -60,6 +60,34 @@ function rootApp() {
 
         },
         methods: {
+            // Keep watching even when the user leaves Settings during a restart.
+            watchDockcgUpdate(target : string, endpoint = "") {
+                if (!target || this.socketIO.selfUpdating) {
+                    return;
+                }
+                this.socketIO.selfUpdating = true;
+                const deadline = Date.now() + 600000;
+                const check = () => {
+                    if (Date.now() >= deadline) {
+                        this.socketIO.selfUpdating = false;
+                        this.toastError(this.$t("dockcgUpdateTimeout"));
+                        return;
+                    }
+                    const socket = this.getSocket();
+                    if (!socket.connected || !this.loggedIn) {
+                        setTimeout(check, 2000);
+                        return;
+                    }
+                    socket.timeout(4000).emit("agent", endpoint, "dockcgImageId", (error : Error | null, res? : { ok : boolean, ready : boolean, imageId : string }) => {
+                        if (!error && res?.ok && res.ready && res.imageId === target) {
+                            window.location.reload();
+                            return;
+                        }
+                        setTimeout(check, 2000);
+                    });
+                };
+                setTimeout(check, 2500);
+            },
 
             /**
              * Show success or error toast dependant on response status code
