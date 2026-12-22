@@ -192,7 +192,7 @@ export class DockerSocketHandler extends AgentSocketHandler {
                 }
 
                 const stack = await Stack.getStack(server, stackName);
-                const cleanup = options ? emptyCleanupReport() : undefined;
+                const cleanup = emptyCleanupReport();
                 await stack.update(socket, cleanup);
                 callbackResult({
                     ok: true,
@@ -362,4 +362,3 @@ export class DockerSocketHandler extends AgentSocketHandler {
     }
 
 }
-

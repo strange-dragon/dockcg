@@ -30,6 +30,7 @@ const socket = { userID: 1,
     connected: true,
     emitAgent() {} } as unknown as DockcgSocket;
 new DockerSocketHandler().create(socket, { stacksDir: stacks,
+    config: { dataDir: root },
     sendStackList() {} } as unknown as DockcgServer, agent);
 
 interface Res {
@@ -56,14 +57,14 @@ async function update(mode : string, arg : unknown = request) {
         data };
 }
 
-for (const mode of [ "ok", "replicas", "no-digest", "no-health" ]) {
+for (const mode of [ "ok", "replicas", "no-digest", "no-health", "already-dangling", "starting" ]) {
     const { res, data } = await update(mode);
     assert(res.ok && !res.cleanup?.incomplete);
     assert.deepEqual(data.deleted, [ old ]);
     assert.equal(data.handle, null);
     assert.equal(res.cleanup?.removed, 1);
 }
-for (const mode of [ "tagged", "unchanged", "already-dangling", "shared-stopped", "shared-running", "stopped", "pull-fail", "up-fail",
+for (const mode of [ "tagged", "unchanged", "shared-stopped", "shared-running", "stopped", "pull-fail", "up-fail",
     "unhealthy", "invalid-health", "partial", "two-repos", "foreign-directory", "project-changed", "missing", "pinned", "idpin", "dynamic" ]) {
     const { res, data } = await update(mode);
     assert.equal(res.ok, !(mode === "pull-fail" || mode === "up-fail"), mode);
@@ -74,8 +75,8 @@ const own = await update("named-self");
 assert(own.res.ok && own.res.cleanup?.skippedSelf);
 assert(!own.data.calls.some((a : string[]) => a[0] === "image" && (a[1] === "tag" || a[1] === "rm")));
 const legacy = await update("legacy", "app");
-assert(legacy.res.ok && !legacy.res.cleanup);
-assert.deepEqual(legacy.data.calls.map((a : string[]) => a.slice(0, 2).join(" ")), [ "compose pull", "compose ls", "compose up" ]);
+assert(legacy.res.ok && legacy.res.cleanup?.removed === 1);
+assert.deepEqual(legacy.data.deleted, [ old ]);
 for (const arg of [{ name: "app" }, { name: "app",
     cleanupReplacedImages: "yes" }]) {
     const r = await update("invalid", arg);

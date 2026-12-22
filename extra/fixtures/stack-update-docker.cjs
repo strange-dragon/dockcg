@@ -34,7 +34,8 @@ if (a[0] === "inspect" && a.length === 2) {
         const service = db ? "db" : "web";
         const project = after && mode === "project-changed" ? "different" : "custom-project";
         const active = mode === "stopped" || (after && mode === "partial" && db) ? "exited" : "running";
-        const health = after && mode === "unhealthy" && !db ? "unhealthy" : "healthy";
+        const health = after && mode === "unhealthy" && !db ? "unhealthy" : after && mode === "starting" && !db && !s.waited ? "starting" : "healthy";
+        if (health === "starting") s.waited = true;
         if (mode === "no-health" && !a[3].includes('index .State "Health"')) rc = 92;
         const reported = mode === "no-health" ? null : {status:mode === "invalid-health" ? null : health};
         return JSON.stringify([i, im, project, service, (i === id("4") || i === id("5")) ? "2" : "1", "False", active, reported, mode === "foreign-directory" ? s.cwd + "-elsewhere" : s.cwd]);

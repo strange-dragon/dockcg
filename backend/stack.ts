@@ -19,7 +19,7 @@ import { InteractiveTerminal, Terminal } from "./terminal";
 import childProcessAsync from "promisify-child-process";
 import { Settings } from "./settings";
 import { getSelfContainer } from "./image-updates";
-import { captureStackImages, cleanupCheckReason, cleanupStackImages, type Capture, type CleanupReport } from "./stack-update-images";
+import { rememberSelfImage, emptyCleanupReport, captureStackImages, cleanupCheckReason, cleanupStackImages, type Capture, type CleanupReport } from "./stack-update-images";
 
 export class Stack {
 
@@ -462,7 +462,7 @@ export class Stack {
 
     private static readonly updating = new Set<string>();
 
-    async update(socket: DockcgSocket, cleanup? : CleanupReport) {
+    async update(socket: DockcgSocket, cleanup : CleanupReport = emptyCleanupReport()) {
         const key = path.resolve(this.path);
         if (Stack.updating.has(key)) {
             throw new Error("Another update is in progress");
@@ -475,10 +475,10 @@ export class Stack {
         }
     }
 
-    private async updateOnce(socket : DockcgSocket, cleanup? : CleanupReport) {
+    private async updateOnce(socket : DockcgSocket, cleanup : CleanupReport) {
         let before : Capture | undefined;
-        const composePS = cleanup ? this.getComposeOptions("ps", "--all", "--quiet", "--no-trunc") : [];
-        if (cleanup && this.isManagedByDockcg) {
+        const composePS = this.getComposeOptions("ps", "--all", "--quiet", "--no-trunc");
+        if (this.isManagedByDockcg) {
             try {
                 // Same identity lookup as the dedicated self-update route. A
                 // native server has no Docker identity; in a container, an
@@ -513,17 +513,18 @@ export class Stack {
         await this.updateStatus();
         log.debug("update", "Status: " + this.status);
         if (this.status !== RUNNING) {
-            if (cleanup) {
-                cleanup.incomplete = true;
-            }
+            cleanup.incomplete = true;
             return exitCode;
         }
 
+        if (cleanup.skippedSelf) {
+            await rememberSelfImage(this.server.config.dataDir);
+        }
         exitCode = await Terminal.exec(this.server, socket, terminalName, "docker", this.getComposeOptions("up", "-d", "--remove-orphans"), this.path);
         if (exitCode !== 0) {
             throw new Error("Failed to restart, please check the terminal output for more information.");
         }
-        if (before && cleanup) {
+        if (before) {
             try {
                 await cleanupStackImages(before, composePS, this.path, this.server.stacksDir, cleanup);
             } catch (e) {

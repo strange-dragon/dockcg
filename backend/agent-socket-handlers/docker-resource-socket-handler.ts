@@ -1,3 +1,4 @@
+import { rememberSelfImage } from "../stack-update-images";
 import { AgentSocketHandler } from "../agent-socket-handler";
 import { DockcgServer } from "../dockcg-server";
 import { callbackError, callbackResult, checkLogin, DockcgSocket, ValidationError } from "../util-server";
@@ -536,6 +537,7 @@ export class DockerResourceSocketHandler extends AgentSocketHandler {
                 for (const image of wanted) {
                     if (self && image === self.image) {
                         await pullImage(image);
+                        await rememberSelfImage(server.config.dataDir);
                         updated.push(image);
 
                         if (getSelfComposeTarget(self)) {

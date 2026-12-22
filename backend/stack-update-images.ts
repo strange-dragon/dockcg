@@ -1,5 +1,7 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
-import { readdir, readFile } from "node:fs/promises";
+import { hostname } from "node:os";
+import { readdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import yaml from "yaml";
 import { dockerExec } from "./docker-cli";
@@ -71,6 +73,9 @@ async function snapshot(composePS : string[], cwd : string) : Promise<Snapshot> 
         found.add(container);
         if (typeof oneoff === "string" && oneoff.toLowerCase() === "true") {
             continue;
+        }
+        if (state === "running" && health?.status === "starting") {
+            throw new CleanupCheckError("health-starting");
         }
         const key = [ project, service, number ].join("/");
         if (typeof oneoff !== "string" || oneoff.toLowerCase() !== "false" || typeof project !== "string" || typeof service !== "string" ||
@@ -158,18 +163,36 @@ async function managedPins(root : string) {
     return pins;
 }
 
+// Compose up -d may return before the first successful health check.
+async function waitForHealth<T>(inspect : () => Promise<T>) : Promise<T> {
+    for (let attempt = 0; ; attempt++) {
+        try {
+            return await inspect();
+        } catch (e) {
+            if (attempt >= 30 || cleanupCheckReason(e) !== "health-starting") {
+                throw e;
+            }
+            await delay(2000);
+        }
+    }
+}
+
 export async function cleanupStackImages(before : Capture, args : string[], cwd : string, stacksDir : string, report : CleanupReport) {
-    const after = await snapshot(args, cwd);
+    const after = await waitForHealth(() => snapshot(args, cwd));
     if (before.slots.size !== after.size || [ ...before.slots.keys() ].some(k => !after.has(k))) {
         throw new CleanupCheckError("stack-membership-changed");
     }
     const replaced = new Set<string>();
     for (const [ key, old ] of before.slots) {
         const current = after.get(key)!;
-        if (old.container !== current.container && old.image !== current.image && before.images.get(old.image)?.tags.length) {
+        if (old.container !== current.container && old.image !== current.image && before.images.has(old.image)) {
             replaced.add(old.image);
         }
     }
+    await cleanupReplaced(replaced, before.images, stacksDir, report);
+}
+
+async function cleanupReplaced(replaced : Set<string>, images : Map<string, Claims>, stacksDir : string, report : CleanupReport) {
     if (!replaced.size) {
         return;
     }
@@ -181,7 +204,7 @@ export async function cleanupStackImages(before : Capture, args : string[], cwd 
     }
     for (const id of replaced) {
         try {
-            const was = before.images.get(id)!;
+            const was = images.get(id)!;
             if ([ ...pins ].some(pin => was.hashes.some(hash => hash.startsWith(pin))) ||
                 (await output([ "ps", "--all", "--quiet", "--filter", "ancestor=" + id ])) !== "") {
                 report.kept++;
@@ -205,7 +228,7 @@ export async function cleanupStackImages(before : Capture, args : string[], cwd 
             }
             const repo = [ ...repos ][0] || "dockcg-update-hold";
             if (!/^[a-z0-9][a-z0-9./:_-]*$/.test(repo) ||
-                (repos.size && !was.tags.some(tag => tag.slice(0, tag.lastIndexOf(":")) === repo))) {
+                (repos.size && was.tags.length && !was.tags.some(tag => tag.slice(0, tag.lastIndexOf(":")) === repo))) {
                 report.kept++;
                 continue;
             }
@@ -234,5 +257,80 @@ export async function cleanupStackImages(before : Capture, args : string[], cwd 
             report.incomplete = true;
             report.kept++;
         }
+    }
+}
+
+// The old process exits during self-update. Hand off only the previous image
+// and its owner, never Docker command arguments or container environment.
+const pendingFile = "pending-self-image.json";
+async function selfImage() {
+    const format = "[" + [ "{{json .Id}}", "{{json .Image}}", "{{json .Config.Image}}", label("project"), label("service"),
+        "{{json .State.Status}}", "{{$h := index .State \"Health\"}}{{if $h}}{{json (index $h \"Status\")}}{{else}}null{{end}}" ].join(",") + "]";
+    const [ container, image, ref, project, service, state, health ] = JSON.parse(
+        await output([ "container", "inspect", "--format", format, hostname() ])
+    );
+    if (!containerID.test(container) || !imageID.test(image) || !ref || state !== "running" || (health !== null && health !== "healthy")) {
+        throw new CleanupCheckError(health === "starting" ? "health-starting" : "self-unready");
+    }
+    return {
+        container,
+        image,
+        ref,
+        project,
+        service,
+    };
+}
+
+export async function rememberSelfImage(dataDir : string) {
+    try {
+        const old = await selfImage();
+        const target = await output([ "image", "inspect", "--format", "{{.Id}}", old.ref ]);
+        if (!imageID.test(target) || target === old.image) {
+            return;
+        }
+        const claims = (await imageClaims([ old.image ])).get(old.image)!;
+        const file = path.join(dataDir, pendingFile);
+        const temp = file + "." + randomUUID();
+        await writeFile(temp, JSON.stringify({
+            old,
+            claims,
+            target,
+        }), {
+            flag: "wx",
+            mode: 0o600,
+        });
+        await rename(temp, file);
+    } catch (e) {
+        log.warn("update", "Skipped self-image capture: " + cleanupCheckReason(e));
+    }
+}
+
+export async function finishSelfCleanup(dataDir : string, stacksDir : string) {
+    const file = path.join(dataDir, pendingFile);
+    const claimed = file + "." + randomUUID();
+    try {
+        await rename(file, claimed);
+    } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "ENOENT") {
+            log.warn("update", "Could not read pending self-image cleanup");
+        }
+        return;
+    }
+    try {
+        const { old, claims, target } = JSON.parse(await readFile(claimed, "utf8"));
+        const current = await waitForHealth(selfImage);
+        if (typeof old.image !== "string" || !imageID.test(old.image) || old.image === current.image ||
+            target !== current.image || old.container === current.container || old.ref !== current.ref || old.project !== current.project || old.service !== current.service) {
+            return;
+        }
+        const report = emptyCleanupReport();
+        await cleanupReplaced(new Set([ old.image ]), new Map([ [ old.image, claims ] ]), stacksDir, report);
+        if (report.incomplete) {
+            log.warn("update", "Self-image cleanup incomplete. Recovery tags: " + report.recoveryTags.join(", "));
+        }
+    } catch (e) {
+        log.warn("update", "Skipped self-image cleanup: " + cleanupCheckReason(e));
+    } finally {
+        await unlink(claimed).catch(() => log.warn("update", "Could not release self-image cleanup record"));
     }
 }

@@ -61,11 +61,6 @@
                 </button>
             </div>
 
-            <div v-if="!isEditMode && active && stack.supportsUpdateImageCleanup" class="form-check mb-3">
-                <input id="cleanup-replaced" v-model="cleanupOnUpdate" :disabled="processing" type="checkbox" class="form-check-input">
-                <label class="form-check-label" for="cleanup-replaced">{{ $t("cleanupReplacedImages") }}</label>
-                <div class="form-text">{{ $t("cleanupReplacedHint") }}</div>
-            </div>
             <div v-if="cleanupReport" class="small mb-3" role="status">
                 {{ $t("cleanupReplacedResult", { n: cleanupReport.removed, k: cleanupReport.kept }) }}
                 <span v-if="cleanupReport.skippedSelf">{{ $t("cleanupReplacedSelf") }}</span>
@@ -343,7 +338,6 @@ export default {
             envsubstJSONConfig: {},
             yamlError: "",
             processing: true,
-            cleanupOnUpdate: false,
             cleanupReport: null,
             showProgressTerminal: false,
             progressTerminalRows: PROGRESS_TERMINAL_ROWS,
@@ -485,7 +479,6 @@ export default {
         },
 
         $route() {
-            this.cleanupOnUpdate = false;
             this.cleanupReport = null;
         }
     },
@@ -715,11 +708,11 @@ export default {
         updateStack() {
             this.processing = true;
 
-            const request = this.active && this.stack.supportsUpdateImageCleanup && this.cleanupOnUpdate
+            // Older agents still require the explicit cleanup request.
+            const request = this.active && this.stack.supportsUpdateImageCleanup
                 ? { name: this.stack.name,
                     cleanupReplacedImages: true }
                 : this.stack.name;
-            this.cleanupOnUpdate = false;
             this.cleanupReport = null;
             const route = this.$route.fullPath;
             this.$root.emitAgent(this.endpoint, "updateStack", request, (res) => {

@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { finishSelfCleanup } from "./stack-update-images";
 import { MainRouter } from "./routers/main-router";
 import * as fs from "node:fs";
 import { PackageJson } from "type-fest";
@@ -404,6 +405,7 @@ export class DockcgServer {
 
         // Listen
         this.httpServer.listen(this.config.port, this.config.hostname, () => {
+            void finishSelfCleanup(this.config.dataDir, this.stacksDir);
             if (this.config.hostname) {
                 log.info( "server", `Listening on ${this.config.hostname}:${this.config.port}`);
             } else {
